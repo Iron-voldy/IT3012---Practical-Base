@@ -175,6 +175,8 @@ class ModelBasedAgent:
         self.visited_cells = {(0, 0)}
         self.last_action = None
         self.last_percept = None
+        self.turn_direction = None     # which way we committed to while stuck
+        self.stuck_turns = 0           # consecutive turns since the last move_forward
 
     def _update_state(self, percept: dict):
         """Transition model: given the action we just took, predict how our
@@ -199,17 +201,26 @@ class ModelBasedAgent:
 
         if percept['food_here']:
             action = 'suck'
+            self.stuck_turns = 0
         elif percept['wall_ahead']:
-            # Check memory before deciding which way to turn: if we already
-            # visited the cell to our left, turning left just repeats the
-            # loop the SimpleReflexAgent gets stuck in, so try right instead.
-            left_facing = self.TURN_LEFT[self.facing]
-            ldx, ldy = self.FACING_OFFSETS[left_facing]
-            left_cell = (self.rel_pos[0] + ldx, self.rel_pos[1] + ldy)
+            if self.stuck_turns == 0:
+                # First turn of a new "stuck" episode: use memory to pick a
+                # smarter direction (avoid rotating toward an already-visited
+                # cell first). Once chosen, commit to it for the rest of this
+                # episode. Switching direction mid-rotation would undo the
+                # turn we just made and flip-flop forever in a dead end,
+                # which is exactly the bug a plain reflex agent has, just
+                # with extra steps.
+                left_facing = self.TURN_LEFT[self.facing]
+                ldx, ldy = self.FACING_OFFSETS[left_facing]
+                left_cell = (self.rel_pos[0] + ldx, self.rel_pos[1] + ldy)
+                self.turn_direction = 'turn_right' if left_cell in self.visited_cells else 'turn_left'
 
-            action = 'turn_right' if left_cell in self.visited_cells else 'turn_left'
+            action = self.turn_direction
+            self.stuck_turns += 1
         else:
             action = 'move_forward'
+            self.stuck_turns = 0
 
         self.last_action = action
         return action
