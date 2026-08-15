@@ -39,6 +39,7 @@ class SearchAgent:
         self.pos = (0, 0)
         self.facing = 'Up'
         self.last_action = None
+        self.target = None  # currently chosen food goal, exposed for the GUI to highlight
 
     def _update_state(self):
         """Transition model: predict how our own (pos, facing) changed as a
@@ -171,6 +172,7 @@ class SearchAgent:
             grid_size = percept['grid_size']
             walls = set(percept['walls'])
             goal_pos = self._closest_food(all_food)
+            self.target = goal_pos
             start_state = (self.pos, self.facing)
 
             if self.active_algo == 'BFS':
@@ -179,6 +181,12 @@ class SearchAgent:
                 self.plan = self.dfs_search(start_state, goal_pos, grid_size, walls)
             elif self.active_algo == 'UCS':
                 self.plan = self.ucs_search(start_state, goal_pos, grid_size, walls)
+
+            manhattan = abs(goal_pos[0] - self.pos[0]) + abs(goal_pos[1] - self.pos[1])
+            print(
+                f"[{self.active_algo}] agent at {self.pos} -> target food {goal_pos} "
+                f"| straight-line dist={manhattan} | plan length={len(self.plan)} moves"
+            )
 
             self.plan.append('suck')
 

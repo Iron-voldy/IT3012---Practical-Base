@@ -2,6 +2,8 @@
 import random
 import tkinter as tk
 
+from agent import SearchAgent
+
 
 class VisualGridHuntGame:
     """A flexible Pacman-style grid environment with support for configurable opponents and larger scales."""
@@ -233,7 +235,7 @@ class GridGameGUI:
     """Tkinter wrapper that dynamically scales cell sizes to keep larger grids on screen."""
 
     def __init__(self, root, width=10, height=10, num_food=12, num_opponents=2, num_traps=5, walls=None,
-                 agent_class=SimpleReflexAgent):
+                 agent_class=SimpleReflexAgent, agent_kwargs=None):
         self.root = root
         self.root.title("IT3012 - Scalable Multi-Agent Grid Hunt")
 
@@ -245,7 +247,7 @@ class GridGameGUI:
             num_traps=num_traps,
             custom_walls=walls,
         )
-        self.agent = agent_class()
+        self.agent = agent_class(**(agent_kwargs or {}))
 
         # Leave room below the canvas for the label, button, taskbar, and
         # window title bar so they never get pushed off the bottom of the
@@ -316,6 +318,18 @@ class GridGameGUI:
             self.canvas.create_oval(x1, y1, x1 + self.cell_size * 0.5, y1 + self.cell_size * 0.5, fill="#f59e0b",
                                     outline="#d97706")
 
+        # Highlight whichever food the agent has currently chosen as its
+        # search goal, so you can visually confirm it's really targeting the
+        # nearest one before it finishes walking there.
+        target = getattr(self.agent, "target", None)
+        if target is not None and target in self.env.food_positions:
+            tx, ty = target
+            x1 = tx * self.cell_size
+            y1 = (self.env.height - 1 - ty) * self.cell_size
+            x2 = x1 + self.cell_size
+            y2 = y1 + self.cell_size
+            self.canvas.create_rectangle(x1 + 2, y1 + 2, x2 - 2, y2 - 2, outline="#16a34a", width=3)
+
         # Draw each toxic trap as a purple diamond.
         for tx, ty in self.env.toxic_traps:
             center_x = (tx + 0.5) * self.cell_size
@@ -371,9 +385,9 @@ class GridGameGUI:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    # Step 1.2: run with SimpleReflexAgent first and watch it get stuck in a
-    # corner/U-shaped wall loop. Step 1.3: switch agent_class to
-    # ModelBasedAgent and re-run to see it remember visited cells and escape.
+    # Practical 3: change ACTIVE_ALGO to 'BFS', 'DFS', or 'UCS' and re-run to
+    # compare plan length / path shape for the same random food layout.
+    ACTIVE_ALGO = 'BFS'
     app = GridGameGUI(root, width=12, height=12, num_food=15, num_opponents=0,
-                       agent_class=SimpleReflexAgent)
+                       agent_class=SearchAgent, agent_kwargs={'active_algo': ACTIVE_ALGO})
     root.mainloop()
