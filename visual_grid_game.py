@@ -385,9 +385,12 @@ class GridGameGUI:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    # Practical 3: change ACTIVE_ALGO to 'BFS', 'DFS', or 'UCS' and re-run to
-    # compare plan length / path shape for the same random food layout.
-    ACTIVE_ALGO = 'BFS'
+    # Practical 4: change ACTIVE_ALGO to 'BFS', 'DFS', 'UCS', or 'AStar' and
+    # re-run to compare plan length / nodes explored for the same food layout.
+    # AStar also honours HEURISTIC_TYPE ('manhattan' or 'euclidean').
+    ACTIVE_ALGO = 'AStar'
+    HEURISTIC_TYPE = 'manhattan'
     app = GridGameGUI(root, width=12, height=12, num_food=15, num_opponents=0,
-                       agent_class=SearchAgent, agent_kwargs={'active_algo': ACTIVE_ALGO})
+                       agent_class=SearchAgent,
+                       agent_kwargs={'active_algo': ACTIVE_ALGO, 'heuristic_type': HEURISTIC_TYPE})
     root.mainloop()
