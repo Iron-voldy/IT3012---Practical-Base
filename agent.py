@@ -4,6 +4,8 @@ import math
 from collections import deque
 import heapq
 
+from knowledge_base import SafetyKB, cell, atom_str
+
 
 class GreedyGridAgent:
     """A simple agent that tries to move around systematically to clear the grid."""
@@ -32,8 +34,9 @@ class SearchAgent:
     TURN_LEFT = {'Up': 'Left', 'Left': 'Down', 'Down': 'Right', 'Right': 'Up'}
     TURN_RIGHT = {'Up': 'Right', 'Right': 'Down', 'Down': 'Left', 'Left': 'Up'}
 
-    def __init__(self, active_algo='BFS', heuristic_type='manhattan'):
+    def __init__(self, active_algo='BFS', heuristic_type='manhattan', verbose=True):
         self.plan = []
+        self.verbose = verbose
         self.active_algo = active_algo  # 'BFS', 'DFS', 'UCS', or 'AStar'
         self.heuristic_type = heuristic_type  # 'manhattan' or 'euclidean', only used by AStar
 
@@ -43,6 +46,11 @@ class SearchAgent:
         self.facing = 'Up'
         self.last_action = None
         self.target = None  # currently chosen food goal, exposed for the GUI to highlight
+
+        # Cells that search must treat as impassable even though they are
+        # physically empty. Plain SearchAgent never fills this in; LogicAgent
+        # fills it from its Knowledge Base (Tutorial 05, reachable != feasible).
+        self.blocked = set()
 
     def _update_state(self):
         """Transition model: predict how our own (pos, facing) changed as a
@@ -68,7 +76,7 @@ class SearchAgent:
         dx, dy = self.FACING_OFFSETS[facing]
         ahead = (pos[0] + dx, pos[1] + dy)
         in_bounds = 0 <= ahead[0] < width and 0 <= ahead[1] < height
-        if in_bounds and ahead not in walls:
+        if in_bounds and ahead not in walls and ahead not in self.blocked:
             yield 'move_forward', (ahead, facing), 1
 
     @staticmethod
@@ -190,6 +198,8 @@ class SearchAgent:
                 in_bounds = 0 <= neighbor[0] < width and 0 <= neighbor[1] < height
                 if not in_bounds or neighbor in walls or neighbor in reached_states:
                     continue
+                if neighbor in self.blocked:
+                    continue
 
                 g_new = g_cost + 1
                 h_new = heuristic(neighbor, goal_pos)
@@ -213,8 +223,12 @@ class SearchAgent:
         return plan
 
     def _closest_food(self, all_food):
+        # Never pick a goal cell that has been ruled infeasible -- an
+        # unreachable-by-construction goal would make search return an empty
+        # plan and the agent would spin in place forever.
+        candidates = [food for food in all_food if food not in self.blocked] or list(all_food)
         return min(
-            all_food,
+            candidates,
             key=lambda food: abs(food[0] - self.pos[0]) + abs(food[1] - self.pos[1]),
         )
 
@@ -249,12 +263,161 @@ class SearchAgent:
                 )
                 self.plan = self._directions_to_plan(directions)
 
-            manhattan = abs(goal_pos[0] - self.pos[0]) + abs(goal_pos[1] - self.pos[1])
-            print(
-                f"[{self.active_algo}] agent at {self.pos} -> target food {goal_pos} "
-                f"| straight-line dist={manhattan} | plan length={len(self.plan)} moves"
-            )
+            if self.verbose:
+                manhattan = abs(goal_pos[0] - self.pos[0]) + abs(goal_pos[1] - self.pos[1])
+                print(
+                    f"[{self.active_algo}] agent at {self.pos} -> target food {goal_pos} "
+                    f"| straight-line dist={manhattan} | plan length={len(self.plan)} moves"
+                )
 
+            self.plan.append('suck')
+
+        action = self.plan.pop(0)
+        self.last_action = action
+        return action
+
+
+
+class LogicAgent(SearchAgent):
+    """Tutorial 05 -- a knowledge-based agent: search + logical validation.
+
+    SearchAgent is purely an *explorer*. It asks "is there a path?" and if A*
+    says yes it walks that path, straight over toxic traps, losing 15 points a
+    time. It has no way to express "that cell is legal to enter", only "that
+    cell is connected to me".
+
+    LogicAgent keeps SearchAgent's whole planning stack and bolts a Knowledge
+    Base on top, giving it the Sense -> TELL -> ASK -> Plan -> Act cycle:
+
+      SENSE  read percept['smells_toxin'] at the current cell
+      TELL   assert Toxic(Cx_y) into the KB when that sensor fires
+      ASK    backward-chain  forall x Toxic(x) ^ NoAntidote(Agent) => Unsafe(x)
+             over every cell the planner might want to use
+      PLAN   feed the entailed Unsafe cells to search as self.blocked, so the
+             planner can no longer even *propose* an infeasible route
+      ACT    replay the validated plan one action at a time
+
+    This is Part 1 of the tutorial in code. A trap cell stays Reachable for
+    the whole run -- A* would happily route through it -- but once the KB
+    entails Unsafe(cell) it stops being Feasible, the current plan is vetoed,
+    and search is re-run around it.
+    """
+
+    def __init__(self, active_algo='AStar', heuristic_type='manhattan', verbose=True):
+        super().__init__(active_algo=active_algo, heuristic_type=heuristic_type,
+                         verbose=verbose)
+        self.kb = SafetyKB()
+        self.vetoed_plans = 0   # how many times logic overruled search
+        self.trap_hits = 0      # how many trap entries we paid for
+
+    # -- SENSE / TELL -------------------------------------------------------
+
+    def _tell_percept(self, percept: dict) -> bool:
+        """Push sensor readings into the Knowledge Base. Returns True if the
+        KB learned something new, which means any existing plan must be
+        re-validated against the enlarged KB."""
+        if not percept.get('smells_toxin'):
+            return False
+
+        self.trap_hits += 1
+        if not self.kb.learn_toxic(self.pos):
+            return False
+
+        if self.verbose:
+            print('  [KB TELL] toxin sensor fired at {} -> assert {}'.format(
+                self.pos, atom_str(('Toxic', cell(self.pos)))))
+        return True
+
+    # -- ASK ----------------------------------------------------------------
+
+    def _refresh_blocked(self):
+        """ASK the KB which cells it now entails Unsafe and hand that set to
+        the planner. Only learned toxic cells can possibly be unsafe, so that
+        is the candidate set the inference runs over."""
+        self.blocked = self.kb.unsafe_cells(self.kb.known_toxic_positions())
+
+    def _plan_is_feasible(self) -> bool:
+        """Validate the *remaining* plan against the KB by simulating it
+        forward from the current (pos, facing). Search built this plan under
+        older knowledge; if it now walks through an Unsafe cell it must be
+        discarded. Search proposes, logic disposes."""
+        pos, facing = self.pos, self.facing
+        for action in self.plan:
+            if action == 'turn_left':
+                facing = self.TURN_LEFT[facing]
+            elif action == 'turn_right':
+                facing = self.TURN_RIGHT[facing]
+            elif action == 'move_forward':
+                dx, dy = self.FACING_OFFSETS[facing]
+                pos = (pos[0] + dx, pos[1] + dy)
+                if not self.kb.is_feasible(pos):
+                    return False
+        return True
+
+    def _plan_to(self, goal_pos, grid_size, walls):
+        """Run whichever search algorithm is active. self.blocked is already
+        consulted inside _successors() and astar_search()."""
+        start_state = (self.pos, self.facing)
+        if self.active_algo == 'BFS':
+            return self.bfs_search(start_state, goal_pos, grid_size, walls)
+        if self.active_algo == 'DFS':
+            return self.dfs_search(start_state, goal_pos, grid_size, walls)
+        if self.active_algo == 'UCS':
+            return self.ucs_search(start_state, goal_pos, grid_size, walls)
+        directions = self.astar_search(
+            self.pos, goal_pos, walls, grid_size, heuristic_type=self.heuristic_type
+        )
+        return self._directions_to_plan(directions)
+
+    # -- the full cycle -----------------------------------------------------
+
+    def sense_and_act(self, percept: dict) -> str:
+        self._update_state()
+
+        if self._tell_percept(percept):
+            self._refresh_blocked()
+            if self.plan and not self._plan_is_feasible():
+                self.vetoed_plans += 1
+                if self.verbose:
+                    print('  [KB ASK ] remaining plan crosses an Unsafe cell -> '
+                          'VETOED, replanning around {}'.format(sorted(self.blocked)))
+                self.plan = []
+
+        if percept['food_here']:
+            self.last_action = 'suck'
+            return 'suck'
+
+        if not self.plan:
+            all_food = percept['all_food']
+            if not all_food:
+                self.last_action = 'turn_left'
+                return 'turn_left'
+
+            grid_size = percept['grid_size']
+            walls = set(percept['walls'])
+            goal_pos = self._closest_food(all_food)
+            self.target = goal_pos
+
+            plan = self._plan_to(goal_pos, grid_size, walls)
+
+            if not plan and self.pos != goal_pos:
+                # Reachable-but-infeasible deadlock: the KB has walled off
+                # every route to this food. Rather than freeze, drop the
+                # constraint for this one plan and say so out loud -- an
+                # honest "I had to break a rule" beats a silent stall.
+                saved, self.blocked = self.blocked, set()
+                plan = self._plan_to(goal_pos, grid_size, walls)
+                self.blocked = saved
+                if plan and self.verbose:
+                    print('  [KB WARN] no feasible route to {}; accepting an '
+                          'unsafe path under protest'.format(goal_pos))
+
+            self.plan = plan
+            if self.verbose:
+                print('[{}+KB] agent at {} -> target {} | plan length={} | '
+                      'KB knows {} toxic cell(s)'.format(
+                          self.active_algo, self.pos, goal_pos, len(self.plan),
+                          len(self.kb.known_toxic_positions())))
             self.plan.append('suck')
 
         action = self.plan.pop(0)
@@ -269,3 +432,23 @@ if __name__ == "__main__":
     start, goal = (0, 0), (3, 4)
     print(f"manhattan_distance{start, goal} = {agent.manhattan_distance(start, goal)}  (expected 7)")
     print(f"euclidean_distance{start, goal} = {agent.euclidean_distance(start, goal)}  (expected 5.0)")
+
+    # Tutorial 05 -- Testing Checkpoint: reachable is not the same as feasible.
+    # A 3x1 corridor, agent at (0,0) facing Right, food at (2,0), trap at (1,0).
+    print("\nTutorial 05 checkpoint -- reachability vs feasibility:")
+    logic = LogicAgent(active_algo='BFS', verbose=False)
+    logic.pos, logic.facing = (0, 0), 'Right'
+    grid, walls = (3, 1), set()
+
+    print("  before TELL:    plan to (2,0) = {}".format(logic._plan_to((2, 0), grid, walls)))
+
+    logic.kb.learn_toxic((1, 0))          # toxin sensor fires on the middle cell
+    logic._refresh_blocked()
+    print("  KB entails Unsafe(C1_0) = {}".format(not logic.kb.is_feasible((1, 0))))
+    print("  after TELL:     plan to (2,0) = {}  <- still reachable, NOT feasible"
+          .format(logic._plan_to((2, 0), grid, walls)))
+
+    logic.kb.take_antidote()              # falsify the NoAntidote(Agent) premise
+    logic._refresh_blocked()
+    print("  after antidote: plan to (2,0) = {}  <- premise broken, feasible again"
+          .format(logic._plan_to((2, 0), grid, walls)))

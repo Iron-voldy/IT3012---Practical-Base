@@ -38,7 +38,10 @@ class ToxicTrapTests(unittest.TestCase):
         self.game.food_positions.discard((1, 0))
         self.game.score = 0
 
-        self.game.execute_action("Right")
+        # Practical 3 replaced absolute compass actions with relative ones:
+        # the agent turns to face a direction, then moves forward.
+        self.game.facing = "Right"
+        self.game.execute_action("move_forward")
 
         self.assertEqual(self.game.agent_pos, [1, 0])
         self.assertEqual(self.game.score, -15)

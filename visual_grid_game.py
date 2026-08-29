@@ -2,7 +2,7 @@
 import random
 import tkinter as tk
 
-from agent import SearchAgent
+from agent import SearchAgent, LogicAgent
 
 
 class VisualGridHuntGame:
@@ -330,6 +330,20 @@ class GridGameGUI:
             y2 = y1 + self.cell_size
             self.canvas.create_rectangle(x1 + 2, y1 + 2, x2 - 2, y2 - 2, outline="#16a34a", width=3)
 
+        # Tutorial 05: outline every cell the agent's Knowledge Base has
+        # learned is Unsafe. These stay physically reachable (no wall is
+        # added) but the planner refuses to route through them.
+        kb = getattr(self.agent, 'kb', None)
+        if kb is not None:
+            for ux, uy in kb.known_toxic_positions():
+                x1 = ux * self.cell_size
+                y1 = (self.env.height - 1 - uy) * self.cell_size
+                self.canvas.create_rectangle(
+                    x1 + 2, y1 + 2,
+                    x1 + self.cell_size - 2, y1 + self.cell_size - 2,
+                    outline="#cc0000", width=3,
+                )
+
         # Draw each toxic trap as a purple diamond.
         for tx, ty in self.env.toxic_traps:
             center_x = (tx + 0.5) * self.cell_size
@@ -373,7 +387,13 @@ class GridGameGUI:
                 self.env.execute_action(action)
 
                 self.draw_grid()
-                self.label.config(text=f"Score: {self.env.score} | Steps: {self.env.steps} | Action: {action}")
+                kb = getattr(self.agent, "kb", None)
+                kb_text = ""
+                if kb is not None:
+                    kb_text = (f" | KB: {len(kb.known_toxic_positions())} unsafe"
+                               f", {self.agent.vetoed_plans} vetoed")
+                self.label.config(
+                    text=f"Score: {self.env.score} | Steps: {self.env.steps} | Action: {action}{kb_text}")
                 self.root.after(250, step)
             else:
                 end_text = f"Collision! Game Over! Final Score: {self.env.score}" if self.env.collision else f"Finished! Final Score: {self.env.score}"
@@ -390,7 +410,18 @@ if __name__ == "__main__":
     # AStar also honours HEURISTIC_TYPE ('manhattan' or 'euclidean').
     ACTIVE_ALGO = 'AStar'
     HEURISTIC_TYPE = 'manhattan'
+
+    # Tutorial 05: swap AGENT_CLASS between SearchAgent (search only -- walks
+    # over traps because "reachable" is all it can reason about) and
+    # LogicAgent (search + Knowledge Base -- learns Toxic(cell), infers
+    # Unsafe(cell), and replans around it). Red outlines mark cells the KB
+    # has ruled infeasible.
+    AGENT_CLASS = LogicAgent
+    # num_traps is deliberately high: with the starter's 5 traps on 144
+    # cells the agent usually never touches one, so the Knowledge Base
+    # stays empty and the whole Tutorial 05 layer is invisible.
     app = GridGameGUI(root, width=12, height=12, num_food=15, num_opponents=0,
-                       agent_class=SearchAgent,
+                       num_traps=30,
+                       agent_class=AGENT_CLASS,
                        agent_kwargs={'active_algo': ACTIVE_ALGO, 'heuristic_type': HEURISTIC_TYPE})
     root.mainloop()
